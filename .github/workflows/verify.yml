@@ -1,0 +1,25 @@
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+      - name: Check every proof
+        run: |
+          chmod -R a+rwX .
+          # community toolchain image built from anthropics/rattle@3237c14, pinned by digest
+          docker run --rm --network none -v "$PWD":/src/lib -w /src/lib \
+            ghcr.io/rattle-tools/rattle@sha256:63a26ab8cb51849f2247d9e47f4b2af3a6fcb786e558e908f761bcdba9cdddc8 \
+            bash -c 'cp /opt/rattle/cache/MODULE.bazel.lock . && bazel build //:cidr'

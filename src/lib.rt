@@ -1,0 +1,297 @@
+#![targets("x86_64-linux")]
+
+//! IPv4 CIDR prefixes and a longest-prefix-match table.
+
+use core::marker::Model;
+
+/// An IPv4 prefix such as `10.0.0.0/8`: a length from 0 to 32 and the first address of its
+/// block, whose low `32 - len` bits are zero.
+#[derive(Clone, Copy)]
+pub struct Cidr {
+    addr: u32,
+    len: u8,
+    ghost valid: { (len ≤ 32) × (addr % specs.block len ≡ 0) },
+}
+
+impl Model for Cidr {
+    ghost Value = { specs.Prefix };
+    ghost Cidr = { λ addr len. specs.prefix addr len };
+}
+
+/// The number of addresses in a block of prefix length `len`.
+#[total]
+fn block(len: u8) -> u64
+    requires { len ≤ 32 }
+    ensures { result ≡ specs.block len }
+{
+    1u64 << (32 - len)
+}
+
+impl Cidr {
+    /// The prefix of length `len` that holds `addr`, with the low bits of `addr` cleared.
+    /// `None` if `len > 32`.
+    #[total]
+    pub fn new(addr: u32, len: u8) -> Option<Cidr>
+        ensures { result ≡ specs.make addr len }
+    {
+        if len > 32 {
+            return None;
+        }
+        let b = block(len);
+        let network = (addr as u64) / b * b;
+        Some(Cidr { addr: network as u32, len })
+    }
+
+    /// Parses `a.b.c.d/len`, as `specs.parse` defines: four decimal octets of one to three
+    /// digits with no leading zero, each at most 255, and a length of at most 32. A prefix whose
+    /// address has a bit set below its length, such as `10.0.0.1/8`, is refused.
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<Cidr>
+        ensures { result ≡ specs.parse text.now }
+    {
+        let mut addr: u32 = 0;
+        let mut part: u32 = 0;
+        let mut digits: u32 = 0;
+        let mut dots: u32 = 0;
+        let mut slash = false;
+        for &c in text {
+            if b'0' <= c && c <= b'9' {
+                if digits == 3 || (0 < digits && part == 0) {
+                    return None;
+                }
+                part = part * 10 + (c - b'0') as u32;
+                digits += 1;
+            } else if c == b'.' && !slash {
+                if digits == 0 || 255 < part || dots == 3 {
+                    return None;
+                }
+                addr = addr * 256 + part;
+                part = 0;
+                digits = 0;
+                dots += 1;
+            } else if c == b'/' && !slash {
+                if digits == 0 || 255 < part || dots != 3 {
+                    return None;
+                }
+                addr = addr * 256 + part;
+                part = 0;
+                digits = 0;
+                slash = true;
+            } else {
+                return None;
+            }
+        }
+        if !slash || digits == 0 || 32 < part {
+            return None;
+        }
+        let len = part as u8;
+        if (addr as u64) % block(len) != 0 {
+            return None;
+        }
+        Some(Cidr { addr, len })
+    }
+
+    /// The first address of the block.
+    #[total]
+    pub fn addr(&self) -> u32
+        ensures { result ≡ self.now.addr }
+    {
+        self.addr
+    }
+
+    /// The prefix length, from 0 to 32.
+    #[total]
+    pub fn len(&self) -> u8
+        ensures { result ≡ self.now.len }
+        ensures { result ≤ 32 }
+    {
+        self.len
+    }
+
+    /// Whether `x` is in the block.
+    #[total]
+    pub fn contains(&self, x: u32) -> bool
+        ensures { result ≡ specs.member self.now x }
+    {
+        let b = block(self.len);
+        (x as u64) / b == (self.addr as u64) / b
+    }
+
+    /// Whether some address is in both blocks.
+    #[total]
+    pub fn overlaps(&self, other: &Cidr) -> bool
+        ensures { result ≡ specs.overlap self.now other.now }
+        ensures common {
+            result ≡ true → (x : ℕ) × (x < 2 ^ 32) × (specs.member self.now x ≡ true)
+              × (specs.member other.now x ≡ true)
+        }
+        ensures apart {
+            result ≡ false → (x : ℕ) → specs.member self.now x ≡ true → specs.member other.now x ≡ false
+        }
+    {
+        let shorter = if self.len < other.len { self.len } else { other.len };
+        let b = block(shorter);
+        let overlap = (self.addr as u64) / b == (other.addr as u64) / b;
+        prove! { overlap ≡ specs.overlap self.now other.now };
+        overlap
+    }
+}
+
+/// A longest-prefix-match table from prefixes to `u32` values.
+#[derive(Drop)]
+pub struct Table {
+    entries: Vec<(Cidr, u32)>,
+}
+
+impl Model for Table {
+    ghost Value = { List (specs.Prefix × ℕ) };
+    ghost Table = { λ entries. entries };
+}
+
+impl Table {
+    /// The empty table.
+    #[total]
+    pub fn new() -> Table
+        ensures { result ≡ [] }
+    {
+        Table { entries: Vec::new() }
+    }
+
+    /// The number of entries.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.entries.len()
+    }
+
+    /// Adds an entry. An entry added later wins over an earlier one with an equally long prefix.
+    #[total]
+    pub fn insert(&mut self, prefix: Cidr, value: u32)
+        ensures { self.new ≡ self.old ++ [ (prefix, value) ] }
+    {
+        self.entries.push((prefix, value));
+    }
+
+    /// The entry with the longest prefix that holds `x`, the latest one on a tie.
+    #[total]
+    pub fn lookup_entry(&self, x: u32) -> Option<(Cidr, u32)>
+        ensures { result ≡ specs.best x self.now }
+        ensures found {
+            (e : specs.Prefix × ℕ) → result ≡ Some e →
+              specs.In e self.now × (specs.matches x e ≡ true)
+              × ((f : specs.Prefix × ℕ) → specs.In f self.now → specs.matches x f ≡ true → f.0.len ≤ e.0.len)
+        }
+        ensures missing {
+            result ≡ None → (f : specs.Prefix × ℕ) → specs.In f self.now → specs.matches x f ≡ false
+        }
+    {
+        best_match(self.entries.as_slice(), x)
+    }
+
+    /// The value of the entry with the longest prefix that holds `x`.
+    #[total]
+    pub fn lookup(&self, x: u32) -> Option<u32>
+        ensures { result ≡ specs.value_of (specs.best x self.now) }
+    {
+        match self.lookup_entry(x) {
+            Some(e) => Some(e.1),
+            None => None,
+        }
+    }
+}
+
+#[total]
+fn best_match(entries: &[(Cidr, u32)], x: u32) -> Option<(Cidr, u32)>
+    ensures { result ≡ specs.best x entries.now }
+{
+    let mut best: Option<(Cidr, u32)> = None;
+    for &e in entries {
+        if e.0.contains(x) {
+            match best {
+                None => best = Some(e),
+                Some(b) => {
+                    if b.0.len <= e.0.len {
+                        best = Some(e);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+#[test]
+#[total]
+fn parses_text() {
+    match Cidr::parse(b"192.168.0.0/16") {
+        Some(p) => {
+            assert!(p.addr() == 3232235520);
+            assert!(p.len() == 16);
+            assert!(p.contains(3232235777));
+            assert!(!p.contains(3232301056));
+        }
+        None => panic!(),
+    }
+    match Cidr::parse(b"0.0.0.0/0") {
+        Some(p) => {
+            assert!(p.len() == 0);
+            assert!(p.contains(4294967295));
+        }
+        None => panic!(),
+    }
+    match Cidr::parse(b"1.2.3.4/32") {
+        Some(p) => assert!(p.addr() == 16909060),
+        None => panic!(),
+    }
+    assert!(Cidr::parse(b"10.0.0.1/8").is_none());
+    assert!(Cidr::parse(b"256.0.0.0/8").is_none());
+    assert!(Cidr::parse(b"1.2.3/24").is_none());
+    assert!(Cidr::parse(b"01.2.3.4/32").is_none());
+    assert!(Cidr::parse(b"1.2.3.4/33").is_none());
+    assert!(Cidr::parse(b"1.2.3.4").is_none());
+    assert!(Cidr::parse(b"1.2.3.4/").is_none());
+}
+
+#[test]
+#[total]
+fn masks_and_overlaps() {
+    match Cidr::new(168496141, 8) {
+        Some(p) => {
+            assert!(p.addr() == 167772160);
+            match Cidr::new(167837696, 16) {
+                Some(q) => {
+                    assert!(p.overlaps(&q));
+                    assert!(q.overlaps(&p));
+                }
+                None => panic!(),
+            }
+            match Cidr::new(184549376, 8) {
+                Some(r) => assert!(!p.overlaps(&r)),
+                None => panic!(),
+            }
+        }
+        None => panic!(),
+    }
+    assert!(Cidr::new(0, 33).is_none());
+}
+
+#[test]
+#[total]
+fn longest_prefix_wins() {
+    let mut table = Table::new();
+    assert!(table.lookup(167838211).is_none());
+    match (Cidr::new(0, 0), Cidr::new(167772160, 8), Cidr::new(167837696, 16)) {
+        (Some(any), Some(ten), Some(ten_one)) => {
+            table.insert(ten, 2);
+            table.insert(any, 1);
+            table.insert(ten_one, 3);
+            assert!(matches!(table.lookup(167838211), Some(3)));
+            assert!(matches!(table.lookup(167903232), Some(2)));
+            assert!(matches!(table.lookup(184549376), Some(1)));
+            table.insert(ten, 4);
+            assert!(matches!(table.lookup(167903232), Some(4)));
+        }
+        _ => panic!(),
+    }
+}

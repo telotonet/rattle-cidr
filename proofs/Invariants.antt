@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cidr.crate.given use best_match-given, impl-Cidr-parse-given
+from Rattle.cidr.specs use best, pick, run, scan
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub best_match {𝓁} : best_match-given {𝓁, _}
+best_match = record {
+  loop-e = λ now. pick now.x now.best now.e-iterator ≡ best now.x now.entries.now;
+}
+
+abbrev pub impl-Cidr-parse {𝓁} : impl-Cidr-parse-given {𝓁, _}
+impl-Cidr-parse = record {
+  loop-c = λ now.
+    (run (Some (scan now.addr now.part now.digits now.dots now.slash)) now.c-iterator
+      ≡ run (Some (scan 0 0 0 0 false)) now.text.now)
+    × ((now.digits ≡ 0 × now.part ≡ 0) ⊎ (now.digits ≡ 1 × now.part < 10)
+        ⊎ (now.digits ≡ 2 × now.part < 100) ⊎ (now.digits ≡ 3 × now.part < 1000))
+    × (now.slash ≡ false →
+        (now.dots ≡ 0 × now.addr ≡ 0) ⊎ (now.dots ≡ 1 × now.addr < 256)
+          ⊎ (now.dots ≡ 2 × now.addr < 65536) ⊎ (now.dots ≡ 3 × now.addr < 16777216));
+}

@@ -1,0 +1,114 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+
+-- An IPv4 address is a number below 2 ^ 32. A prefix of length len (0 to 32) fixes the top len
+-- bits of an address, so it stands for a block of 2 ^ (32 - len) consecutive addresses.
+
+pub record Prefix : Type 0 where
+  pub addr : ℕ
+  pub len : ℕ
+
+abbrev pub prefix : ℕ → ℕ → Prefix
+prefix a l = record { addr = a; len = l }
+
+-- The number of addresses that a prefix of length len covers.
+abbrev pub block : ℕ → ℕ
+block len = 2 ^ (32 - len)
+
+-- x is in p when x and p.addr agree on their top p.len bits.
+abbrev pub member : Prefix → ℕ → Bool
+member p x = eqb (x / block p.len) (p.addr / block p.len)
+
+-- The first address of the block of length len that holds a.
+abbrev pub network : ℕ → ℕ → ℕ
+network a len = a / block len * block len
+
+-- What `Cidr::new` gives: none for a length above 32, else the block that holds addr.
+abbrev pub make : ℕ → ℕ → Option Prefix
+make a len = cond (leb len 32) (Some (prefix (network a len) len)) None
+
+-- The shorter of the two lengths.
+abbrev pub shorter : Prefix → Prefix → ℕ
+shorter p q = cond (ltb p.len q.len) p.len q.len
+
+-- Two prefixes overlap when they agree on the bits that the shorter one fixes.
+abbrev pub overlap : Prefix → Prefix → Bool
+overlap p q = eqb (p.addr / block (shorter p q)) (q.addr / block (shorter p q))
+
+-- Longest-prefix match. A table is a list of (prefix, value) entries.
+
+abbrev pub matches : ℕ → Prefix × ℕ → Bool
+matches x e = member e.0 x
+
+-- Keeps the longer of the two prefixes, and the later entry on a tie.
+abbrev pub better : Option (Prefix × ℕ) → Prefix × ℕ → Option (Prefix × ℕ)
+better None e = Some e
+better (Some b) e = cond (leb b.0.len e.0.len) (Some e) (Some b)
+
+abbrev pub pick : ℕ → Option (Prefix × ℕ) → List (Prefix × ℕ) → Option (Prefix × ℕ)
+pick _ acc [] = acc
+pick x acc (e ∷ r) = pick x (cond (matches x e) (better acc e) acc) r
+
+-- The entry whose prefix holds x and is longest, the last such entry on a tie.
+abbrev pub best : ℕ → List (Prefix × ℕ) → Option (Prefix × ℕ)
+best x entries = pick x None entries
+
+abbrev pub value_of : Option (Prefix × ℕ) → Option ℕ
+value_of None = None
+value_of (Some e) = Some e.1
+
+-- Membership in a list.
+abbrev pub In : Prefix × ℕ → List (Prefix × ℕ) → Type 0
+In _ [] = ⊥
+In e (f ∷ r) = (e ≡ f) ⊎ In e r
+
+-- Parsing "a.b.c.d/len". The text is read byte by byte. Each of a, b, c, d is a decimal number
+-- from 0 to 255 with one to three digits and no leading zero, len is one from 0 to 32, and the
+-- address may have no bit set below the prefix (so "10.0.0.1/8" is refused).
+
+pub record Scan : Type 0 where
+  pub addr : ℕ
+  pub part : ℕ
+  pub digits : ℕ
+  pub dots : ℕ
+  pub slash : Bool
+
+-- addr: the octets read so far; part: the number being read, with its count of digits;
+-- dots: how many dots were read; slash: whether "/" was read.
+abbrev pub scan : ℕ → ℕ → ℕ → ℕ → Bool → Scan
+scan addr part digits dots slash =
+  record { addr = addr; part = part; digits = digits; dots = dots; slash = slash }
+
+abbrev pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && leb c 57
+
+-- One byte: a digit (48 to 57), a dot (46) or a slash (47). None means the text is refused.
+abbrev pub step : Scan → ℕ → Option Scan
+step s c =
+  cond (is_digit c)
+    (cond (eqb s.digits 3 || (ltb 0 s.digits && eqb s.part 0)) None
+      (Some (scan s.addr (s.part * 10 + (c - 48)) (suc s.digits) s.dots s.slash)))
+    (cond (eqb c 46 && not s.slash)
+      (cond (eqb s.digits 0 || ltb 255 s.part || eqb s.dots 3) None
+        (Some (scan (s.addr * 256 + s.part) 0 0 (suc s.dots) s.slash)))
+      (cond (eqb c 47 && not s.slash)
+        (cond (eqb s.digits 0 || ltb 255 s.part || not (eqb s.dots 3)) None
+          (Some (scan (s.addr * 256 + s.part) 0 0 s.dots true)))
+        None))
+
+abbrev pub run : Option Scan → List ℕ → Option Scan
+run None _ = None
+run (Some s) [] = Some s
+run (Some s) (c ∷ r) = run (step s c) r
+
+abbrev pub finish : Option Scan → Option Prefix
+finish None = None
+finish (Some s) =
+  cond (s.slash && not (eqb s.digits 0) && leb s.part 32 && eqb (s.addr % block s.part) 0)
+    (Some (prefix s.addr s.part)) None
+
+abbrev pub parse : List ℕ → Option Prefix
+parse text = finish (run (Some (scan 0 0 0 0 false)) text)

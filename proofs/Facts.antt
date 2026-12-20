@@ -1,0 +1,137 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cidr.specs use In, Prefix, best, better, block, matches, member, overlap, pick, shorter
+from native.Bool use eqb-eq-true_iff
+from native.Nat use div-div-eq-div-mul, le_refl, le_trans, pow-add
+from std.Bool use false≢true
+
+-- Bits
+
+pub split : (l k n : ℕ) → l ≤ k → k ≤ 32 → n / block l ≡ n / block k / 2 ^ (k - l)
+split l k n lk k32 =
+  let e : 32 - l ≡ (32 - k) + (k - l) = omega (lk, k32) in
+  ap (λ t. n / 2 ^ t) e ∙ ap (λ t. n / t) (pow-add 2 (32 - k) (k - l))
+    ∙ sym (div-div-eq-div-mul n (2 ^ (32 - k)) (2 ^ (k - l)))
+
+overlap_cases : (p q : Prefix) (x : ℕ) → p.len ≤ 32 → q.len ≤ 32
+    → x / block p.len ≡ p.addr / block p.len → x / block q.len ≡ q.addr / block q.len
+    → (b : Bool) → ltb p.len q.len ≡ b
+    → eqb (p.addr / block (cond b p.len q.len)) (q.addr / block (cond b p.len q.len)) ≡ true
+overlap_cases p q x lp lq m1 m2 true t =
+  let le : p.len ≤ q.len = grind only (t) in
+  let s1 = split p.len q.len x le lq in
+  let s2 = split p.len q.len q.addr le lq in
+  (eqb-eq-true_iff _ _).1 (sym m1 ∙ s1 ∙ ap (λ v. v / 2 ^ (q.len - p.len)) m2 ∙ sym s2)
+overlap_cases p q x lp lq m1 m2 false t =
+  let le : q.len ≤ p.len = grind only (t) in
+  let s1 = split q.len p.len x le lp in
+  let s2 = split q.len p.len p.addr le lp in
+  (eqb-eq-true_iff _ _).1 (s2 ∙ ap (λ v. v / 2 ^ (p.len - q.len)) (sym m1) ∙ sym s1 ∙ m2)
+
+-- An address in both blocks makes them overlap.
+pub member_overlap : (p q : Prefix) (x : ℕ) → p.len ≤ 32 → q.len ≤ 32
+    → member p x ≡ true → member q x ≡ true → overlap p q ≡ true
+member_overlap p q x lp lq hp hq =
+  overlap_cases p q x lp lq ((eqb-eq-true_iff _ _).0 hp) ((eqb-eq-true_iff _ _).0 hq) (ltb p.len q.len) refl
+
+pub is_false : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+is_false true never = absurd (never refl)
+is_false false _ = refl
+
+-- Longest-prefix match
+
+abbrev unwrap : (Prefix × ℕ) → Option (Prefix × ℕ) → Prefix × ℕ
+unwrap d None = d
+unwrap _ (Some e) = e
+
+abbrev is_some : Option (Prefix × ℕ) → Bool
+is_some None = false
+is_some (Some _) = true
+
+some_inj : (a b : Prefix × ℕ) → Some a ≡ Some b → a ≡ b
+some_inj a b h = ap (unwrap a) h
+
+none_some : (a : Prefix × ℕ) → None ≡ Some a → ⊥
+none_some a h = false≢true (ap is_some h)
+
+abbrev pub rank : Option (Prefix × ℕ) → ℕ
+rank None = 0
+rank (Some b) = suc b.0.len
+
+abbrev step : ℕ → Option (Prefix × ℕ) → Prefix × ℕ → Option (Prefix × ℕ)
+step x acc e = cond (matches x e) (better acc e) acc
+
+better_rank : (acc : Option (Prefix × ℕ)) (e : Prefix × ℕ)
+    → (rank acc ≤ rank (better acc e)) × (suc e.0.len ≤ rank (better acc e))
+better_rank None e = (omega, le_refl _)
+better_rank (Some b) e = go (leb b.0.len e.0.len) refl
+  where
+    go : (c : Bool) → leb b.0.len e.0.len ≡ c
+        → (suc b.0.len ≤ rank (cond c (Some e) (Some b))) × (suc e.0.len ≤ rank (cond c (Some e) (Some b)))
+    go true t = (grind only (t), le_refl _)
+    go false t = (le_refl _, grind only (t))
+
+step_rank : (x : ℕ) (acc : Option (Prefix × ℕ)) (e : Prefix × ℕ) → (c : Bool) → matches x e ≡ c
+    → (rank acc ≤ rank (cond c (better acc e) acc)) × (c ≡ true → suc e.0.len ≤ rank (cond c (better acc e) acc))
+step_rank x acc e true _ = ((better_rank acc e).0, λ _. (better_rank acc e).1)
+step_rank x acc e false _ = (le_refl _, λ h. absurd (false≢true h))
+
+pub rank_mono : (x : ℕ) (acc : Option (Prefix × ℕ)) (xs : List (Prefix × ℕ)) → rank acc ≤ rank (pick x acc xs)
+rank_mono x acc [] = le_refl _
+rank_mono x acc (e ∷ r) =
+  le_trans (step_rank x acc e (matches x e) refl).0 (rank_mono x (step x acc e) r)
+
+pub rank_in : (x : ℕ) (acc : Option (Prefix × ℕ)) (xs : List (Prefix × ℕ)) (f : Prefix × ℕ)
+    → In f xs → matches x f ≡ true → suc f.0.len ≤ rank (pick x acc xs)
+rank_in x acc [] f i _ = absurd i
+rank_in x acc (e ∷ r) f (inl same) hm =
+  let hit : matches x e ≡ true = ap (matches x) (sym same) ∙ hm in
+  let up : suc f.0.len ≡ suc e.0.len = ap (λ g. suc g.0.len) same in
+  omega (up, (step_rank x acc e (matches x e) refl).1 hit, rank_mono x (step x acc e) r)
+rank_in x acc (e ∷ r) f (inr i) hm = rank_in x (step x acc e) r f i hm
+
+step_source : (x : ℕ) (acc : Option (Prefix × ℕ)) (g e : Prefix × ℕ) → (c : Bool) → matches x g ≡ c
+    → cond c (better acc g) acc ≡ Some e → (acc ≡ Some e) ⊎ ((e ≡ g) × (matches x g ≡ true))
+step_source x acc g e false _ h = inl h
+step_source x None g e true t h = inr (sym (some_inj g e h), t)
+step_source x (Some b) g e true t h = go (leb b.0.len g.0.len) refl h
+  where
+    go : (c : Bool) → leb b.0.len g.0.len ≡ c → cond c (Some g) (Some b) ≡ Some e
+        → (Some b ≡ Some e) ⊎ ((e ≡ g) × (matches x g ≡ true))
+    go true _ h2 = inr (sym (some_inj g e h2), t)
+    go false _ h2 = inl h2
+
+pub source : (x : ℕ) (acc : Option (Prefix × ℕ)) (xs : List (Prefix × ℕ)) (e : Prefix × ℕ)
+    → pick x acc xs ≡ Some e → (acc ≡ Some e) ⊎ (In e xs × (matches x e ≡ true))
+source x acc [] e h = inl h
+source x acc (g ∷ r) e h =
+  elim (source x (step x acc g) r e h) [
+    inl h2 ↦ elim (step_source x acc g e (matches x g) refl h2) [
+        inl h3 ↦ inl h3
+      | inr p ↦ inr (inl p.0, ap (matches x) p.0 ∙ p.1) ]
+  | inr p ↦ inr (inr p.0, p.1) ]
+
+-- What the contract of `lookup_entry` says, from `best`.
+pub best_found : (x : ℕ) (xs : List (Prefix × ℕ)) (e : Prefix × ℕ) → best x xs ≡ Some e
+    → In e xs × (matches x e ≡ true)
+      × ((f : Prefix × ℕ) → In f xs → matches x f ≡ true → f.0.len ≤ e.0.len)
+best_found x xs e h =
+  elim (source x None xs e h) [
+    inl h2 ↦ absurd (none_some e h2)
+  | inr p ↦ (p.0, p.1, λ f i hm. omega (rank_in x None xs f i hm, ap rank h)) ]
+
+pub best_missing : (x : ℕ) (xs : List (Prefix × ℕ)) → best x xs ≡ None
+    → (f : Prefix × ℕ) → In f xs → matches x f ≡ false
+best_missing x xs h f i =
+  is_false (matches x f) (λ hm. absurd (omega (rank_in x None xs f i hm, ap rank h)))
